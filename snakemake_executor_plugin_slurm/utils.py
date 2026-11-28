@@ -71,6 +71,46 @@ def get_job_wildcards(job: JobExecutorInterface) -> str:
     return wildcard_str
 
 
+# Resources that end up in the sbatch call (see submit_string.py,
+# partitions.py and set_gres_string). Jobs of one array must agree on all of
+# them, because the array is submitted with the parameters of its first job.
+ARRAY_SUBMISSION_RESOURCES = (
+    "runtime",
+    "mem_mb",
+    "mem_mb_per_cpu",
+    "cpus_per_task",
+    "cpus_per_gpu",
+    "tasks",
+    "tasks_per_node",
+    "tasks_per_gpu",
+    "nodes",
+    "mpi",
+    "gpu",
+    "gpu_model",
+    "gres",
+    "constraint",
+    "qos",
+    "slurm_account",
+    "slurm_partition",
+    "slurm_extra",
+    "slurm_cluster",
+    "cluster",
+    "clusters",
+)
+
+
+def array_submission_signature(job: JobExecutorInterface) -> tuple:
+    """Return the submission parameters that all tasks of an array share.
+
+    Two jobs can be submitted as tasks of the same array only if they have
+    the same signature.
+    """
+    resources = job.resources
+    return (job.threads,) + tuple(
+        str(resources.get(name)) for name in ARRAY_SUBMISSION_RESOURCES
+    )
+
+
 def pending_jobs_for_rule(dag: DAGExecutorInterface, rule_name: str) -> int:
     """Count jobs of a rule that are currently eligible for scheduling.
 

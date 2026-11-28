@@ -747,3 +747,67 @@ class TestCheckActiveArrayJobs:
         assert remaining == [active_job]
         assert executor._failed_nodes == {"bad_node01"}
         executor.report_job_error.assert_not_called()
+
+
+class TestArrayResourceBuckets:
+    """An array is submitted with the sbatch parameters of its first task, so
+    jobs requesting different SLURM resources must not share one array."""
+
+    def _submitted(self, executor):
+        out = []
+        for c in executor._job_submission_executor.submit.call_args_list:
+            func, arg = c[0][0], c[0][1]
+            out.append((func, arg if isinstance(arg, list) else [arg]))
+        return out
+
+    def test_jobs_with_different_runtime_split_into_separate_arrays(self):
+        executor = _make_executor_stub(array_jobs="bwa")
+        small = [
+            _make_mock_job(rule_name="bwa", jobid=i, runtime=30, mem_mb=12000)
+            for i in range(1, 4)
+        ]
+        large = [
+            _make_mock_job(rule_name="bwa", jobid=i, runtime=1175, mem_mb=12000)
+            for i in range(4, 6)
+        ]
+        executor.run_jobs(small[:2] + large[:1] + small[2:] + large[1:])
+
+        submitted = self._submitted(executor)
+        assert len(submitted) == 2
+        for func, bucket in submitted:
+            assert func == executor.run_array_jobs
+            assert len({j.resources["runtime"] for j in bucket}) == 1
+        assert sorted(j.jobid for _, b in submitted for j in b) == [1, 2, 3, 4, 5]
+
+    def test_single_job_with_distinct_resources_submitted_alone(self):
+        executor = _make_executor_stub(array_jobs="sort")
+        jobs = [
+            _make_mock_job(rule_name="sort", jobid=1, mem_mb=6000),
+            _make_mock_job(rule_name="sort", jobid=2, mem_mb=6000),
+            _make_mock_job(rule_name="sort", jobid=3, mem_mb=9000),
+        ]
+        executor.run_jobs(jobs)
+
+        submitted = self._submitted(executor)
+        funcs = sorted(f.__name__ for f, _ in submitted)
+        assert funcs == ["run_array_jobs", "run_job"]
+
+    def test_identical_resources_stay_in_one_array(self):
+        executor = _make_executor_stub(array_jobs="bwa")
+        jobs = [
+            _make_mock_job(rule_name="bwa", jobid=i, runtime=30, mem_mb=12000)
+            for i in range(1, 11)
+        ]
+        executor.run_jobs(jobs)
+
+        submitted = self._submitted(executor)
+        assert len(submitted) == 1
+        assert submitted[0][0] == executor.run_array_jobs
+        assert submitted[0][1] == jobs
+
+    def test_signature_ignores_resources_not_used_by_sbatch(self):
+        from snakemake_executor_plugin_slurm.utils import array_submission_signature
+
+        a = _make_mock_job(rule_name="r", runtime=30, disk_mb=1000, input_mb=5)
+        b = _make_mock_job(rule_name="r", runtime=30, disk_mb=2000, input_mb=9)
+        assert array_submission_signature(a) == array_submission_signature(b)
