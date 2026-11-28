@@ -1035,11 +1035,11 @@ class Executor(RemoteExecutor):
                     # Calculate the actual logfile path for this array task
                     job = jobs[index - 1]
                     job_ids.append(job.jobid)
-                    job_wildcard_str = get_job_wildcards(job)
+                    # must match the --output pattern of the sbatch call
+                    # (slurm_logfile above, without wildcard directory)
                     job_logfile = (
                         self.slurm_logdir
                         / group_or_rule
-                        / job_wildcard_str
                         / f"{slurm_jobid}_{index}.log"
                     )
 

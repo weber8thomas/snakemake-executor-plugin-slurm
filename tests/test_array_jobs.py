@@ -386,6 +386,25 @@ class TestRunArrayJobs:
             job_info = c[0][0]
             assert job_info.aux["slurm_logfile"].name == f"987654_{idx}.log"
 
+    def test_reported_logfile_matches_sbatch_output_pattern(
+        self, tmp_path, mock_popen_success
+    ):
+        """The reported log path is where SLURM writes it (--output %A_%a.log),
+        also for jobs with wildcards."""
+        executor = self._build_executor(tmp_path)
+        jobs = self._make_jobs(n=2)
+        for i, job in enumerate(jobs):
+            job.wildcards = {"sample": f"s{i}"}
+        executor.run_array_jobs(jobs)
+
+        sbatch_call = mock_popen_success.call_args[0][0]
+        output = re.search(r"--output '?([^ ']+)", sbatch_call).group(1)
+        for idx, c in enumerate(
+            executor._report_job_submission_threadsafe.call_args_list, start=1
+        ):
+            reported = str(c[0][0].aux["slurm_logfile"])
+            assert reported == output.replace("%A", "987654").replace("%a", str(idx))
+
     def test_external_jobid_per_task_is_jobid_underscore_index(
         self, tmp_path, mock_popen_success
     ):
