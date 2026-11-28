@@ -221,16 +221,16 @@ class TestRunJobsRouting:
         # All 3 jobs are forwarded together
         assert calls[0][0][1] == jobs
 
-    def test_group_job_for_array_rule_uses_run_job_with_warning(self):
-        """Group job whose rule is in array_jobs → run_job; logger.warning called."""
+    def test_group_job_not_selected_uses_run_job(self):
+        """Group job whose group id is not array-selected -> run_job."""
         executor = _make_executor_stub(array_jobs="myrule")
         job = _make_mock_job(rule_name="myrule", is_group=True)
+        job.groupid = "mygroup"
         executor.run_jobs([job])
 
         calls = executor._job_submission_executor.submit.call_args_list
         assert len(calls) == 1
         assert calls[0][0][0] == executor.run_job
-        executor.logger.warning.assert_called()
 
     def test_all_keyword_routes_to_run_array_jobs(self):
         """array_jobs='all' + 2 regular jobs for any rule → run_array_jobs."""
@@ -246,6 +246,7 @@ class TestRunJobsRouting:
         """Group job → run_job; regular job pair for array rule → run_array_jobs."""
         executor = _make_executor_stub(array_jobs="myrule")
         group_job = _make_mock_job(rule_name="myrule", jobid=0, is_group=True)
+        group_job.groupid = "mygroup"
         regular_jobs = [
             _make_mock_job(rule_name="myrule", jobid=i) for i in range(1, 3)
         ]
@@ -811,3 +812,72 @@ class TestArrayResourceBuckets:
         a = _make_mock_job(rule_name="r", runtime=30, disk_mb=1000, input_mb=5)
         b = _make_mock_job(rule_name="r", runtime=30, disk_mb=2000, input_mb=9)
         assert array_submission_signature(a) == array_submission_signature(b)
+
+
+class TestGroupArrays:
+    """Group jobs selected by group id are submitted as array tasks."""
+
+    def _group(self, groupid, jobid, **res):
+        job = _make_mock_job(rule_name="unused", jobid=jobid, is_group=True, **res)
+        job.groupid = groupid
+        job.name = f"{groupid}_rule_a_rule_b"
+        return job
+
+    def test_selected_groups_become_one_array(self):
+        executor = _make_executor_stub(array_jobs="postalign")
+        jobs = [self._group("postalign", i, runtime=20, mem_mb=6000) for i in range(4)]
+        executor.run_jobs(jobs)
+
+        calls = executor._job_submission_executor.submit.call_args_list
+        assert len(calls) == 1
+        assert calls[0][0][0] == executor.run_array_jobs
+        assert calls[0][0][1] == jobs
+
+    def test_group_packs_with_different_resources_split(self):
+        """A remainder pack (fewer members, shorter runtime) gets its own job."""
+        executor = _make_executor_stub(array_jobs="postalign")
+        full = [self._group("postalign", i, runtime=60, mem_mb=6000) for i in range(3)]
+        remainder = self._group("postalign", 9, runtime=24, mem_mb=6000)
+        executor.run_jobs(full + [remainder])
+
+        calls = executor._job_submission_executor.submit.call_args_list
+        funcs = sorted(c[0][0].__name__ for c in calls)
+        assert funcs == ["run_array_jobs", "run_job"]
+
+    def test_group_and_rule_with_same_name_kept_apart(self):
+        executor = _make_executor_stub(array_jobs="all")
+        groups = [self._group("x", i) for i in range(2)]
+        rules = [_make_mock_job(rule_name="x", jobid=10 + i) for i in range(2)]
+        executor.run_jobs(groups + rules)
+
+        calls = executor._job_submission_executor.submit.call_args_list
+        assert len(calls) == 2
+        assert all(c[0][0] == executor.run_array_jobs for c in calls)
+        batches = [c[0][1] for c in calls]
+        assert groups in batches and rules in batches
+
+    def test_run_array_jobs_accepts_group_jobs(self):
+        """run_array_jobs must not touch job.rule for group jobs."""
+        executor = _make_executor_stub(array_jobs="postalign")
+        jobs = [self._group("postalign", i, runtime=20, mem_mb=6000) for i in range(2)]
+        for job in jobs:
+            del job.rule  # GroupJob has no .rule attribute
+        executor.get_account_arg = MagicMock(return_value=iter([""]))
+        executor.get_partition_arg = MagicMock(return_value="")
+        executor.format_job_exec = MagicMock(return_value="snakemake --target-jobs x")
+        process = MagicMock(returncode=0)
+        process.communicate.return_value = ("4242", "")
+        with patch(
+            "snakemake_executor_plugin_slurm.get_submit_command",
+            return_value="sbatch",
+        ), patch(
+            "snakemake_executor_plugin_slurm.subprocess.Popen", return_value=process
+        ), patch.object(Path, "mkdir"):
+            executor.run_array_jobs(jobs)
+
+        executor._report_job_error_threadsafe.assert_not_called()
+        ids = [
+            c[0][0].external_jobid
+            for c in executor._report_job_submission_threadsafe.call_args_list
+        ]
+        assert ids == ["4242_1", "4242_2"]

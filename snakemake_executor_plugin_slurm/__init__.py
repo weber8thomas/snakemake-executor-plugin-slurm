@@ -162,6 +162,13 @@ def _status_lookup_ids(external_jobid: str) -> List[str]:
     return candidates
 
 
+def _job_label(job) -> str:
+    """Human readable label of a job for log messages (group jobs have no rule)."""
+    if job.is_group():
+        return f"group {job.groupid}"
+    return f"rule {job.rule.name}"
+
+
 @dataclass
 class ExecutorSettings(ExecutorSettingsBase):
     """Settings for the SLURM executor plugin."""
@@ -174,6 +181,10 @@ class ExecutorSettings(ExecutorSettingsBase):
             "rule1 and rule2 as array jobs. If a DAG contains only one job for "
             "a rule, it cannot be submitted as an array job. Selecting "
             "--slurm-array-jobs=all will submit all eligiblejobs as array jobs. "
+            "Group jobs are selected by their group id (e.g. "
+            "--slurm-array-jobs=my_group); each array task then runs one group "
+            "job. Jobs requesting different SLURM resources are submitted as "
+            "separate arrays. "
             "Note: When choosing array job submission, the required jobs are "
             "subject to a synchronization overhead.",
             "env_var": False,
@@ -679,24 +690,33 @@ class Executor(RemoteExecutor):
 
         ready_jobs_by_rule = {}
 
-        # check whether any other job is a group job, as these cannot be
-        # submitted as array jobs and require special handling
+        # Group jobs are selected for array submission by their group id
+        # (e.g. --slurm-array-jobs=my_group). Each array task then runs one
+        # group job (a chain of rules and/or --group-components pack) in its
+        # own allocation, exactly as a regular group job submission would.
+        # Group jobs of the same group id are keyed like rules below; a rule
+        # and a group sharing a name are kept apart.
         for job in jobs:
             if job.is_group():
-                if job.name in self.array_jobs or "all" in self.array_jobs:
-                    self.logger.warning(
-                        f"Job '{job.name}' is a group job and cannot be "
-                        "submitted as an array job. "
-                        "Submitting it as a regular job instead."
-                    )
-                self._submit_job(job)
+                if job.groupid in self.array_jobs or "all" in self.array_jobs:
+                    ready_jobs_by_rule.setdefault(
+                        ("group", job.groupid), []
+                    ).append(job)
+                else:
+                    self._submit_job(job)
             else:
                 ready_jobs_by_rule.setdefault(job.rule.name, []).append(job)
 
-        for rule_name, same_rule_jobs in ready_jobs_by_rule.items():
-            array_selected_for_rule = (
-                "all" in self.array_jobs or rule_name in self.array_jobs
-            )
+        for key, same_rule_jobs in ready_jobs_by_rule.items():
+            if isinstance(key, tuple):
+                # group jobs reach this point only when selected for arrays
+                rule_name = f"group {key[1]}"
+                array_selected_for_rule = True
+            else:
+                rule_name = key
+                array_selected_for_rule = (
+                    "all" in self.array_jobs or rule_name in self.array_jobs
+                )
             # TODO: use more sensible logging information, once finished
             self.logger.debug(f"Running jobs for rule: {rule_name}, {same_rule_jobs}")
             self.logger.debug(f"Current array job settings: {self.array_jobs}")
@@ -792,7 +812,7 @@ class Executor(RemoteExecutor):
     def run_array_jobs(self, jobs: List[JobExecutorInterface]):
         try:
             self.logger.debug(
-                f"Preparing to submit array job for rule {jobs[0].rule.name} "
+                f"Preparing to submit array job for {_job_label(jobs[0])} "
                 f"with {len(jobs)} tasks."
             )
             group_or_rule = (
@@ -1052,7 +1072,7 @@ class Executor(RemoteExecutor):
                 self._submitted_job_clusters.add(cluster_val)
         except Exception as e:
             self.logger.error(
-                f"Exception in run_array_jobs for rule {jobs[0].rule.name}: {e}",
+                f"Exception in run_array_jobs for {_job_label(jobs[0])}: {e}",
                 exc_info=True,
             )
             for job in jobs:
@@ -1236,7 +1256,7 @@ class Executor(RemoteExecutor):
             )
         except Exception as e:
             self.logger.error(
-                f"Exception in run_job for rule {job.rule.name}: {e}",
+                f"Exception in run_job for {_job_label(job)}: {e}",
                 exc_info=True,
             )
             self._report_job_error_threadsafe(
