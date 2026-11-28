@@ -101,6 +101,7 @@ def _make_executor_stub(array_jobs=None, array_limit=100):
             status_attempts=1,
             init_seconds_before_status_checks=40,
             disable_memory_fudge=False,
+            array_throttle=None,
             keep_successful_logs=False,
             requeue=False,
             no_requeue=False,
@@ -552,6 +553,16 @@ class TestRunArrayJobs:
 
         popen_call_str = mock_popen_success.call_args_list[0][0][0]
         assert "--exclude=bad_node01" in popen_call_str
+
+    def test_array_throttle_added_to_array_range(self, tmp_path, mock_popen_success):
+        """array_throttle=N becomes --array=1-K%N in the sbatch call."""
+        executor = self._build_executor(tmp_path)
+        executor.workflow.executor_settings.array_throttle = 2
+        jobs = self._make_jobs(n=3)
+        executor.run_array_jobs(jobs)
+
+        popen_call_str = mock_popen_success.call_args_list[0][0][0]
+        assert "--array=1-3%2" in popen_call_str
 
 
 class TestStatusLookupIds:
