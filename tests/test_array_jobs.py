@@ -884,6 +884,7 @@ class TestGroupArrays:
         executor.get_account_arg = MagicMock(return_value=iter([""]))
         executor.get_partition_arg = MagicMock(return_value="")
         executor.format_job_exec = MagicMock(return_value="snakemake --target-jobs x")
+        executor.get_python_executable = MagicMock(return_value="/usr/bin/python3")
         process = MagicMock(returncode=0)
         process.communicate.return_value = ("4242", "")
         with patch(
