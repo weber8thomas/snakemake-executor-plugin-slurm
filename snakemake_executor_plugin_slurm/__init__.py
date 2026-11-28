@@ -432,6 +432,15 @@ common_settings = CommonSettings(
     pass_default_resources_args=True,
     pass_envvar_declarations_to_cmd=False,
     auto_deploy_default_storage_provider=False,
+    # Forward --groups/--group-components to the job-internal Snakemake
+    # process. The job-internal process runs with `--jobs 1` (see
+    # additional_general_args) and the jobstep executor waits for each srun
+    # step. Without the group arguments, the job-internal process cannot
+    # rebuild the group job that was submitted: components merged via
+    # --group-components (or groups assigned via --groups) fall apart into
+    # separate jobs, which are then executed one after another instead of
+    # in parallel within the allocation.
+    pass_group_args=True,
 )
 
 
