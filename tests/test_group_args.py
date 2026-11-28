@@ -58,3 +58,38 @@ def test_no_group_args_when_none_given():
     args = _general_args(GroupSettings())
     assert "--groups" not in args
     assert "--group-components" not in args
+
+
+def _executor_stub():
+    from snakemake_executor_plugin_slurm import Executor
+
+    return Executor.__new__(Executor)
+
+
+def test_group_job_gets_allocation_width_as_cores():
+    executor = _executor_stub()
+    job = MagicMock()
+    job.is_group.return_value = True
+    job.threads = 4
+    with patch(
+        "snakemake_interface_executor_plugins.executors.remote."
+        "RemoteExecutor.get_job_args",
+        return_value="--target-jobs x --cores all",
+    ):
+        args = shlex.split(executor.get_job_args(job))
+    # argparse keeps the last occurrence
+    assert args[len(args) - 1 - args[::-1].index("--cores") + 1] == "4"
+
+
+def test_single_job_cores_unchanged():
+    executor = _executor_stub()
+    job = MagicMock()
+    job.is_group.return_value = False
+    job.threads = 4
+    with patch(
+        "snakemake_interface_executor_plugins.executors.remote."
+        "RemoteExecutor.get_job_args",
+        return_value="--target-jobs x --cores all",
+    ):
+        args = executor.get_job_args(job)
+    assert args == "--target-jobs x --cores all"

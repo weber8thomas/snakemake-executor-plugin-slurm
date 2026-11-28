@@ -662,6 +662,19 @@ class Executor(RemoteExecutor):
                 f"Could not delete empty directories in {self.slurm_logdir}: {e}"
             )
 
+    def get_job_args(self, job: JobExecutorInterface, **kwargs):
+        args = super().get_job_args(job)
+        if job.is_group():
+            # The job-internal process recomputes the group job (see
+            # pass_group_args). Give it the width that was requested from
+            # SLURM instead of "all": `--cores all` resolves to the logical
+            # CPUs of the cgroup (e.g. 2 hyperthreads per requested CPU), so
+            # the job-internal group could otherwise be computed wider than
+            # the allocation and its `srun` step would be rejected. The last
+            # `--cores` on the command line takes precedence.
+            args += f" --cores {job.threads}"
+        return args
+
     def additional_general_args(self):
         """
         This function defines additional arguments to be
