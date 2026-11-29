@@ -65,11 +65,16 @@ def get_account(logger):
     tries to deduce the account from recent jobs,
     returns None, if none is found
     """
-    cmd = f'sacct -nu "{getpass.getuser()}" -o Account%256 | tail -1'
-    cmd = shlex.split(cmd)
+    # No shell is involved, so the former "| tail -1" was passed to sacct as
+    # arguments ("sacct: invalid option -- '1'") and the guess always failed.
+    # Take the last non-empty line in Python instead.
+    cmd = ["sacct", "-nu", getpass.getuser(), "-o", "Account%256"]
     try:
         sacct_out = subprocess.check_output(cmd, text=True, stderr=subprocess.PIPE)
-        possible_account = sacct_out.replace("(null)", "").strip()
+        lines = [line.strip() for line in sacct_out.splitlines() if line.strip()]
+        possible_account = lines[-1].replace("(null)", "").strip() if lines else ""
+        if not possible_account:
+            return None
         if possible_account == "none":  # some clusters may not use an account
             return None
     except subprocess.CalledProcessError as e:
