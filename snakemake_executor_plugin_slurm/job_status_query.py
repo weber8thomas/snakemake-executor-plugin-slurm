@@ -126,7 +126,7 @@ def query_job_status_sacct(runid) -> list:
     # -X: only show main job, no substeps
     query_command = f"""sacct -X --parsable2 \
                         --clusters all \
-                        --noheader --format=JobIdRaw,State \
+                        --noheader --format=JobIdRaw,JobID,State \
                         --starttime {sacct_starttime} \
                         --endtime now --name {runid}"""
 
@@ -204,7 +204,17 @@ async def query_job_status(command: str, logger):
         # Parse the CSV output with | delimiter
         reader = csv.reader(StringIO(out_text), delimiter="|")
         for row in reader:
-            if len(row) >= 2:
+            if len(row) >= 3:
+                # sacct: JobIdRaw|JobID|State. An array task has its own raw id
+                # (and one task carries the parent's id as raw id), so array
+                # tasks are keyed by JobID (<parent>_<task>) as Snakemake
+                # tracks them. Keying them by raw id made every task of an
+                # array take the status of the task holding the parent id.
+                raw_id, job_id, status = (x.strip() for x in row[:3])
+                key = job_id if "_" in job_id else raw_id
+                if key:
+                    status_of_jobs[key] = status
+            elif len(row) >= 2:
                 job_id = row[0].strip()
                 status = row[1].strip()
                 if job_id:  # skip empty lines
