@@ -49,6 +49,7 @@ from .utils import (
     delete_empty_dirs,
     set_gres_string,
     add_failing_nodes,
+    array_index_spec,
 )
 from .job_status_query import (
     get_min_job_age,
@@ -190,6 +191,18 @@ class ExecutorSettings(ExecutorSettingsBase):
             "will be performed. This is useful to avoid hitting cluster limits on "
             "the maximum number of array tasks per job. "
             "Please obey your cluster limits and set this flag accordingly.",
+            "env_var": False,
+            "required": False,
+        },
+    )
+
+    array_throttle: Optional[int] = field(
+        default=None,
+        metadata={
+            "help": "Maximum number of tasks of one array job running at the "
+            "same time (sbatch --array=1-N%%THROTTLE). Unset or 0: no limit. "
+            "Limits how many nodes one array occupies without slowing down "
+            "submission.",
             "env_var": False,
             "required": False,
         },
@@ -932,7 +945,11 @@ class Executor(RemoteExecutor):
                 )
                 submission_failed = False
                 while True:
-                    call_with_array = call + f" --array={start_index}-{end_index}"
+                    call_with_array = call + " --array=" + array_index_spec(
+                        start_index,
+                        end_index,
+                        self.workflow.executor_settings.array_throttle,
+                    )
 
                     if not use_script_submission:
                         # Use --wrap for the base execution command.

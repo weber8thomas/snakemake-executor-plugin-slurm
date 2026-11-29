@@ -431,3 +431,15 @@ def add_failing_nodes(jobid):
     except subprocess.CalledProcessError as e:
         print(f"Could not retrieve node information for job {jobid}: {e.stderr}")
     return set()
+
+
+def array_index_spec(start_index: int, end_index: int, throttle=None) -> str:
+    """Value of sbatch --array for tasks start..end, with an optional
+    ``%N`` limit on the number of tasks running at the same time."""
+    spec = f"{start_index}-{end_index}"
+    if throttle:
+        throttle = int(throttle)
+        if throttle < 0:
+            raise ValueError(f"array_throttle must be >= 0, got {throttle}")
+        spec += f"%{throttle}"
+    return spec
