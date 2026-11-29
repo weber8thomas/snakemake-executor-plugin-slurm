@@ -257,23 +257,45 @@ class TestRunJobsRouting:
         assert executor.run_job in methods
         assert executor.run_array_jobs in methods
 
-    def test_array_rule_waits_below_chunk_if_more_eligible_in_dag(self):
+    def test_array_rule_never_drops_partial_batches(self):
         """
-        With DAG showing more pending jobs, do not submit until chunk
-        size is reached.
+        Regression test for #473: the scheduler hands over fewer jobs than
+        are pending for the rule (``--jobs`` or ``--max-jobs-per-timespan``
+        limit). These jobs are already accounted as running by the scheduler
+        and are never offered again, so all of them must be submitted.
         """
+        executor = _make_executor_stub(array_jobs="myrule", array_limit=1000)
+        pending_jobs = [
+            _make_mock_job(rule_name="myrule", jobid=i) for i in range(1, 19)
+        ]
+        executor.workflow.dag = SimpleNamespace(needrun_jobs=lambda: pending_jobs)
+
+        # 18 ready jobs arrive in batches of 5, 5, 5 and 3
+        submitted = []
+        for start in range(0, 18, 5):
+            batch = pending_jobs[start : start + 5]
+            executor.run_jobs(batch)
+        for c in executor._job_submission_executor.submit.call_args_list:
+            func, arg = c[0][0], c[0][1]
+            submitted.extend(arg if func == executor.run_array_jobs else [arg])
+
+        assert sorted(j.jobid for j in submitted) == list(range(1, 19))
+        for job in pending_jobs:
+            job.log_info.assert_called_once()
+
+    def test_array_rule_single_job_submitted_even_if_more_pending(self):
+        """A lone array-rule job is submitted, not held back (#473)."""
         executor = _make_executor_stub(array_jobs="myrule", array_limit=10)
-        ready_jobs = [_make_mock_job(rule_name="myrule", jobid=i) for i in range(1, 6)]
         pending_jobs = [
             _make_mock_job(rule_name="myrule", jobid=i) for i in range(1, 101)
         ]
         executor.workflow.dag = SimpleNamespace(needrun_jobs=lambda: pending_jobs)
 
-        executor.run_jobs(ready_jobs)
+        executor.run_jobs(pending_jobs[:1])
 
-        assert executor._job_submission_executor.submit.call_count == 0
-        for job in ready_jobs:
-            job.log_info.assert_not_called()
+        calls = executor._job_submission_executor.submit.call_args_list
+        assert len(calls) == 1
+        assert calls[0][0][0] == executor.run_job
 
     def test_array_rule_submits_at_chunk_size_even_if_more_eligible_in_dag(self):
         """

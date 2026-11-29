@@ -44,7 +44,6 @@ from .accounts import (
 from .utils import (
     get_max_array_size,
     get_job_wildcards,
-    pending_jobs_for_rule,
     delete_slurm_environment,
     delete_empty_dirs,
     set_gres_string,
@@ -702,51 +701,23 @@ class Executor(RemoteExecutor):
             self.logger.debug(f"Current array job settings: {self.array_jobs}")
 
             if array_selected_for_rule:
-                dag = getattr(self.workflow, "dag", None)
-                if dag is not None:
-                    eligible_jobs = pending_jobs_for_rule(dag, rule_name)
-                else:
-                    eligible_jobs = len(same_rule_jobs)
-                    self.logger.debug(
-                        "workflow.dag unavailable in run_jobs(); "
-                        "falling back to ready-job count for eligibility "
-                        f"({rule_name}: {eligible_jobs})."
-                    )
-
-                # Keep synchronization against DAG eligibility, but do not block
-                # once at least one full array chunk is ready.
-                chunk_size = self.max_array_size
-
+                # The scheduler has already reserved resources (e.g. the
+                # ``--jobs`` budget) for every job handed over here and has
+                # moved them to its set of running jobs. They will never be
+                # offered again, hence every job MUST be submitted now:
+                # holding them back to "wait for a fuller array" loses them
+                # and eventually deadlocks the workflow (see #473).
                 if len(same_rule_jobs) == 1:
-                    if eligible_jobs <= 1:
-                        self.logger.debug(
-                            f"Array submission requested for rule {rule_name}, "
-                            "but only one pending job is available; submitting "
-                            "as a regular job."
-                        )
-                        self._submit_job(same_rule_jobs[0])
-                    else:
-                        self.logger.debug(
-                            "Array job collection incomplete for rule "
-                            f"{rule_name}: 1/{eligible_jobs} arrived. Waiting "
-                            "for at least one full chunk."
-                        )
+                    self.logger.debug(
+                        f"Array submission requested for rule {rule_name}, "
+                        "but only one job is ready; submitting as a regular job."
+                    )
+                    self._submit_job(same_rule_jobs[0])
                 else:
-                    if (
-                        len(same_rule_jobs) < eligible_jobs
-                        and len(same_rule_jobs) < chunk_size
-                    ):
-                        self.logger.debug(
-                            "Array job collection incomplete for rule "
-                            f"{rule_name}: {len(same_rule_jobs)}/{eligible_jobs} "
-                            "arrived (< chunk size), waiting for more jobs."
-                        )
-                        continue
-
                     self.logger.debug(
                         "Submitting array-selected jobs for rule "
                         f"{rule_name}: {len(same_rule_jobs)} ready, "
-                        f"{eligible_jobs} eligible, chunk_size={chunk_size}."
+                        f"chunk_size={self.max_array_size}."
                     )
                     self._submit_array_jobs(same_rule_jobs)
                 continue
