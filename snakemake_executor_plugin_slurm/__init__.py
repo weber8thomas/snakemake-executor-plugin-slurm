@@ -42,6 +42,7 @@ from .accounts import (
 )
 
 from .utils import (
+    array_submission_signature,
     get_max_array_size,
     get_job_wildcards,
     delete_slurm_environment,
@@ -707,19 +708,40 @@ class Executor(RemoteExecutor):
                 # offered again, hence every job MUST be submitted now:
                 # holding them back to "wait for a fuller array" loses them
                 # and eventually deadlocks the workflow (see #473).
-                if len(same_rule_jobs) == 1:
-                    self.logger.debug(
-                        f"Array submission requested for rule {rule_name}, "
-                        "but only one job is ready; submitting as a regular job."
+                #
+                # All tasks of one array share a single sbatch call, built
+                # from the first job. Jobs of the same rule can request
+                # different resources (input-size or wildcard dependent
+                # runtime/memory, ...), so they are split into one array per
+                # distinct set of submission parameters. Otherwise every task
+                # silently inherits the first job's limits (e.g. a large
+                # input gets the runtime of a small one and times out).
+                buckets = {}
+                for job in same_rule_jobs:
+                    buckets.setdefault(array_submission_signature(job), []).append(
+                        job
                     )
-                    self._submit_job(same_rule_jobs[0])
-                else:
+                if len(buckets) > 1:
                     self.logger.debug(
-                        "Submitting array-selected jobs for rule "
-                        f"{rule_name}: {len(same_rule_jobs)} ready, "
-                        f"chunk_size={self.max_array_size}."
+                        f"Array-selected jobs of rule {rule_name} request "
+                        f"{len(buckets)} distinct sets of SLURM resources; "
+                        "submitting one array per set."
                     )
-                    self._submit_array_jobs(same_rule_jobs)
+                for bucket in buckets.values():
+                    if len(bucket) == 1:
+                        self.logger.debug(
+                            f"Array submission requested for rule {rule_name}, "
+                            "but only one job with these resources is ready; "
+                            "submitting as a regular job."
+                        )
+                        self._submit_job(bucket[0])
+                    else:
+                        self.logger.debug(
+                            "Submitting array-selected jobs for rule "
+                            f"{rule_name}: {len(bucket)} ready, "
+                            f"chunk_size={self.max_array_size}."
+                        )
+                        self._submit_array_jobs(bucket)
                 continue
             # Non-array mode: submit all ready jobs individually.
             elif len(same_rule_jobs) == 1:
